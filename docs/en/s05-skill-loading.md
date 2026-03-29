@@ -45,6 +45,21 @@ skills/
     SKILL.md       # ---\n name: code-review\n description: Review code\n ---\n ...
 ```
 
+<details>
+<summary>🤖 Code Explanation: Skill directory structure</summary>
+
+```
+skills/
+  pdf/
+    SKILL.md       # --- name: pdf ... --- full content
+  code-review/
+    SKILL.md       # --- name: code-review ... --- full content
+```
+
+Each skill is a directory with a `SKILL.md` file inside. The file has YAML frontmatter (name, description) and a body with instructions. The directory name becomes the skill identifier.
+
+</details>
+
 2. SkillLoader scans for `SKILL.md` files, uses the directory name as the skill identifier.
 
 ```python
@@ -71,6 +86,34 @@ class SkillLoader:
         return f"<skill name=\"{name}\">\n{skill['body']}\n</skill>"
 ```
 
+<details>
+<summary>🤖 Code Explanation: SkillLoader parses frontmatter</summary>
+
+```
+def __init__(self, skills_dir):
+    self.skills = {}
+    for f in skills_dir.rglob("SKILL.md"):    # find all SKILL.md files
+        text = f.read_text()
+        meta, body = self._parse_frontmatter(text)  # split YAML from body
+        name = meta.get("name", f.parent.name)       # use dir name as fallback
+        self.skills[name] = {"meta": meta, "body": body}
+
+def get_descriptions(self):
+    lines = []
+    for name, skill in self.skills.items():
+        desc = skill["meta"].get("description", "")
+        lines.append(f"  - {name}: {desc}")
+    return "\n".join(lines)                   # cheap: just names and descriptions
+
+def get_content(self, name):
+    return f"<skill name=\"{name}\">\n{skill['body']}\n</skill>"   # full body on demand
+```
+
+`get_descriptions()`: fast, ~100 tokens per skill (goes in system prompt).
+`get_content()`: loaded only when model calls `load_skill`, ~2000 tokens per skill.
+
+</details>
+
 3. Layer 1 goes into the system prompt. Layer 2 is just another tool handler.
 
 ```python
@@ -83,6 +126,25 @@ TOOL_HANDLERS = {
     "load_skill": lambda **kw: SKILL_LOADER.get_content(kw["name"]),
 }
 ```
+
+<details>
+<summary>🤖 Code Explanation: Two-layer system</summary>
+
+```
+SYSTEM = f"""You are a coding agent.
+Skills available:
+{SKILL_LOADER.get_descriptions()}"""    # Layer 1: names only (cheap)
+
+TOOL_HANDLERS = {
+    "load_skill": lambda **kw: SKILL_LOADER.get_content(kw["name"]),
+}                                     # Layer 2: full content on demand
+```
+
+Layer 1 (system prompt): skill names + descriptions, always present, ~100 tokens each.
+Layer 2 (tool handler): full skill body, loaded only when model calls `load_skill`.
+The model knows what skills exist cheaply, and loads full content precisely when needed.
+
+</details>
 
 The model learns what skills exist (cheap) and loads them when relevant (expensive).
 
@@ -98,9 +160,65 @@ The model learns what skills exist (cheap) and loads them when relevant (expensi
 ## Try It
 
 ```sh
-cd learn-claude-code
+cd /home/timywel/AI_Product/agent_learning
 python agents/s05_skill_loading.py
 ```
+
+
+<details>
+<summary><b>&#128269; Pseudocode: Skill Loading Loop</b></summary>
+
+<pre><code># System prompt (always present, cheap)
+SYSTEM = "You are a coding agent. Skills available: git, test, pdf."
+
+# Agent loop
+while True:
+    response = ask_LLM(messages)
+
+    if no_tools_needed:
+        return answer                    # done
+
+    for tool_call in response:
+        if tool_name == "load_skill":
+            skill_name = tool_call.input["name"]
+            result = SkillLoader.get_content(skill_name)
+        else:
+            result = dispatch_map[tool_name](**tool_call.input)
+        messages.append(result)
+</code></pre>
+
+<p><em>Key insight: System prompt holds skill names (cheap), full content loaded on demand (expensive but precise).</em></p>
+</details>
+
+<details>
+<summary><b>&#128202; Interaction Flow: Skill Loading Loop</b></summary>
+
+### Layer 1: System prompt (always present)
+
+```
+System prompt:
+  Skills available:
+    - git: Git workflow helpers     ~100 tokens
+    - test: Testing best practices
+    - pdf: PDF processing
+```
+
+### On-demand loading flow
+
+```
+User --> LLM --> stop_reason="tool_use"
+              |
+          load_skill("git")
+              |
+          SkillLoader.get_content("git")
+              |
+          returns <skill name="git">...full content...</skill>
+              |
+      LLM --> execute task using git skill
+              |
+          stop_reason="end_turn" --> Return answer
+```
+</details>
 
 1. `What skills are available?`
 2. `Load the agent-builder skill and follow its instructions`

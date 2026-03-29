@@ -1,18 +1,18 @@
-# s06: Context Compact
+# s06: Context Compact (コンテキスト压缩)
 
 `s01 > s02 > s03 > s04 > s05 > [ s06 ] | s07 > s08 > s09 > s10 > s11 > s12`
 
-> *"コンテキストはいつか溢れる、空ける手段が要る"* -- 3層圧縮で無限セッションを実現。
+> *"コンテキストはいつか満杯になる、空ける方法が必要"* -- 三層圧縮戦略、無限セッション换来。
 >
-> **Harness 層**: 圧縮 -- クリーンな記憶、無限のセッション。
+> **Harness層**: 圧縮 -- クリーンな記憶、無限のセッション。
 
 ## 問題
 
-コンテキストウィンドウは有限だ。1000行のファイルに対する`read_file`1回で約4000トークンを消費する。30ファイルを読み20回のbashコマンドを実行すると、100,000トークン超。圧縮なしでは、エージェントは大規模コードベースで作業できない。
+コンテキストウィンドウは有限。1000行のファイルを読むだけで約4000トークン。30ファイル読み、20コマンド実行で軽く100kトークン超。压缩しなければ、エージェントは大規模プロジェクトで作業できない。
 
 ## 解決策
 
-積極性を段階的に上げる3層構成:
+三層压缩、積極度を次第に増す:
 
 ```
 Every turn:
@@ -32,9 +32,9 @@ Every turn:
    |               |
    v               v
 continue    [Layer 2: auto_compact]
-              Save transcript to .transcripts/
-              LLM summarizes conversation.
-              Replace all messages with [summary].
+          Save transcript to .transcripts/
+          LLM summarizes conversation.
+          Replace all messages with [summary].
                     |
                     v
             [Layer 3: compact tool]
@@ -42,9 +42,9 @@ continue    [Layer 2: auto_compact]
               Same summarization as auto_compact.
 ```
 
-## 仕組み
+## 動作原理
 
-1. **第1層 -- micro_compact**: 各LLM呼び出しの前に、古いツール結果をプレースホルダーに置換する。
+1. **第1層 -- micro_compact**: 毎回 LLM 呼び出し前、古的工具結果をプレースホルダーに置換。
 
 ```python
 def micro_compact(messages: list) -> list:
@@ -62,7 +62,25 @@ def micro_compact(messages: list) -> list:
     return messages
 ```
 
-2. **第2層 -- auto_compact**: トークンが閾値を超えたら、完全なトランスクリプトをディスクに保存し、LLMに要約を依頼する。
+<details>
+<summary>🤖 コード解説：micro_compact 微压缩</summary>
+
+```
+micro_compact(messages):
+    -- すべての tool_result を找出
+    -- 1〜2個しかない場合は不动
+    -- KEEP_RECENT 個を超えた場合：
+        -- 古い結果の content を "[Previous: used read_file]" に置換
+        -- 最近のいくつかは完全結果を保持
+
+    -- 毎回 LLM 呼び出し前に静黙実行
+    -- LLM を呼ばず、情報を失落せず
+    -- 長い結果をプレースホルダーに缩短するだけ
+```
+
+</details>
+
+2. **第2層 -- auto_compact**: トークンが閾値を超えると、完全な対話をディスクに保存、LLM に要約を依頼。
 
 ```python
 def auto_compact(messages: list) -> list:
@@ -85,9 +103,49 @@ def auto_compact(messages: list) -> list:
     ]
 ```
 
-3. **第3層 -- manual compact**: `compact`ツールが同じ要約処理をオンデマンドでトリガーする。
+<details>
+<summary>🤖 コード解説：auto_compact 自動压缩</summary>
 
-4. ループが3層すべてを統合する:
+```
+auto_compact(messages):
+    -- 1. 完全な対話を .transcripts/{timestamp}.jsonl に保存
+         （可恢复、歴史は失落しない）
+
+    -- 2. LLM に要約を依頼
+         prompt = "Summarize this conversation for continuity..."
+
+    -- 3. messages が次で置換：
+         [{"role": "user", "content": "[Compressed]\n\n" + 要約},
+          {"role": "assistant", "content": "Understood. Continuing."}]
+
+    -- コンテキストが ~50000 トークンから ~2000 トークンに
+    -- 対話が継続
+```
+
+</details>
+
+3. **第3層 -- manual compact**: `compact` ツールが同じ要約メカニズムをオンデマンドでトリガー。
+
+```python
+if tool_name == "compact":
+    messages[:] = auto_compact(messages)
+```
+
+<details>
+<summary>🤖 コード解説：compact ツール手動压缩</summary>
+
+```
+if tool_name == "compact":
+    -- モデルが主動的に compact ツールを呼び出す
+    -- auto_compact と同じロジックをトリガー
+    -- messages が要約で置換
+
+モデル自分で什么时候该压缩了を判断できる。
+```
+
+</details>
+
+4. ループが三層を統合:
 
 ```python
 def agent_loop(messages: list):
@@ -101,25 +159,80 @@ def agent_loop(messages: list):
             messages[:] = auto_compact(messages)       # Layer 3
 ```
 
-トランスクリプトがディスク上に完全な履歴を保持する。何も真に失われず、アクティブなコンテキストの外に移動されるだけ。
+<details>
+<summary>🤖 コード解説：三層をループに統合</summary>
 
-## s05からの変更点
+```
+def agent_loop(messages):
+    while True:
+        micro_compact(messages)                        # 第1層: 毎輪静黙実行
+        if トークン数 > 閾値:
+            messages[:] = auto_compact(messages)       # 第2層: 閾値超過でトリガー
+        response = LLMを呼ぶ(messages)
+        # ... ツールを実行 ...
+        if 手動压缩要求:
+            messages[:] = auto_compact(messages)       # 第3層: モデル主動トリガー
+```
 
-| Component      | Before (s05)     | After (s06)                |
-|----------------|------------------|----------------------------|
-| Tools          | 5                | 5 (base + compact)         |
-| Context mgmt   | None             | Three-layer compression    |
-| Micro-compact  | None             | Old results -> placeholders|
-| Auto-compact   | None             | Token threshold trigger    |
-| Transcripts    | None             | Saved to .transcripts/     |
+第1層は毎輪実行（压缩対象なければ零コスト）。第2層はトークン閾値超過時（ディスク保存 + 要約）。第3層はモデルが明示的に `compact` を呼び出す時（第2層と同じロジック）。
+
+</details>
+
+完全な歴史は transcript を通じてディスクに保存される。情報が真に失われるわけではなく、アクティブなコンテキストの外に移動するだけ。
+
+## 変更内容
+
+| コンポーネント          | 以前 (s05)     | 以後 (s06)                    |
+|---------------|----------------|-------------------------------|
+| ツール          | 5              | 5 (base + compact)            |
+| コンテキスト管理    | なし             | 三層压缩メカニズム                   |
+| 微压缩        | なし             | 古い結果 → プレースホルダー               |
+| 自動压缩      | なし             | トークン 閾値超過でトリガー               |
+| 記録          | なし             | .transcripts/ に保存          |
 
 ## 試してみる
 
 ```sh
-cd learn-claude-code
+cd /home/timywel/AI_Product/agent_learning
 python agents/s06_context_compact.py
 ```
 
-1. `Read every Python file in the agents/ directory one by one` (micro-compactが古い結果を置換するのを観察する)
+試してみるプロンプト（英文プロンプトはLLMにより效果好し、中文でも可）:
+
+1. `Read every Python file in the agents/ directory one by one` (micro-compact が古い結果を置換するのを観察)
 2. `Keep reading files until compression triggers automatically`
 3. `Use the compact tool to manually compress the conversation`
+
+<details>
+<summary>📊 詳細なやり取りフロー：三層压缩ループ</summary>
+
+### 毎輪: micro_compact
+
+```
+毎回复 LLM 呼び出し前:
+  tool_result_count > KEEP_RECENT?
+      --> old_result.content = "[Previous: used read_file]"
+```
+
+### トークン閾値: auto_compact
+
+```
+アクティブコンテキスト ~50000 トークン:
+  1. .transcripts/{timestamp}.jsonl に保存
+  2. LLM が要約
+  3. messages = [要約, "continue"]
+  4. アクティブコンテキストが ~2000 トークンに
+  5. 対話が継続
+```
+
+### 手動压缩
+
+```
+ユーザー ──→ LLM ──→ compact()
+              ↓
+          auto_compact と同じ压缩ロジック
+              ↓
+          messages が压缩され、ループが継続
+```
+
+</details>

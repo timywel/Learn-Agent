@@ -66,6 +66,32 @@ class TaskManager:
         return json.dumps(task, indent=2)
 ```
 
+<details>
+<summary>🤖 Code Explanation: TaskManager CRUD</summary>
+
+```
+class TaskManager:
+    def __init__(self, tasks_dir):
+        self.dir = tasks_dir
+        self.dir.mkdir(exist_ok=True)
+        self._next_id = self._max_id() + 1
+
+    def create(self, subject, description=""):
+        task = {"id": self._next_id,
+                "subject": subject,
+                "status": "pending",
+                "blockedBy": [],      # tasks this one waits on
+                "blocks": [],         # tasks that wait on this one
+                "owner": ""}
+        self._save(task)
+        self._next_id += 1
+        return json.dumps(task)
+```
+
+One JSON file per task on disk. `create()` assigns the next ID, sets status to `pending`, and saves to `.tasks/task_{id}.json`. Survives compression and restarts.
+
+</details>
+
 2. **Dependency resolution**: completing a task clears its ID from every other task's `blockedBy` list, automatically unblocking dependents.
 
 ```python
@@ -76,6 +102,22 @@ def _clear_dependency(self, completed_id):
             task["blockedBy"].remove(completed_id)
             self._save(task)
 ```
+
+<details>
+<summary>🤖 Code Explanation: Dependency resolution</summary>
+
+```
+def _clear_dependency(self, completed_id):
+    for f in self.dir.glob("task_*.json"):
+        task = json.loads(f.read_text())
+        if completed_id in task.get("blockedBy", []):
+            task["blockedBy"].remove(completed_id)
+            self._save(task)
+```
+
+When a task completes: find every task that has this ID in its `blockedBy` list, remove it. Automatically unblocks dependents. No manual work needed.
+
+</details>
 
 3. **Status + dependency wiring**: `update` handles transitions and dependency edges.
 
@@ -90,6 +132,24 @@ def update(self, task_id, status=None,
     self._save(task)
 ```
 
+<details>
+<summary>🤖 Code Explanation: Status + dependency wiring</summary>
+
+```
+def update(self, task_id, status=None,
+           add_blocked_by=None, add_blocks=None):
+    task = self._load(task_id)
+    if status:
+        task["status"] = status
+        if status == "completed":
+            self._clear_dependency(task_id)    # auto-unblock dependents
+    self._save(task)
+```
+
+`update()` handles both status changes and dependency edges. When `status="completed"`, it automatically calls `_clear_dependency()` to unblock anything waiting on this task.
+
+</details>
+
 4. Four task tools go into the dispatch map.
 
 ```python
@@ -101,6 +161,22 @@ TOOL_HANDLERS = {
     "task_get":    lambda **kw: TASKS.get(kw["task_id"]),
 }
 ```
+
+<details>
+<summary>🤖 Code Explanation: Four task tools</summary>
+
+```
+TOOL_HANDLERS = {
+    "task_create":  lambda **kw: TASKS.create(kw["subject"]),
+    "task_update":  lambda **kw: TASKS.update(kw["task_id"], kw.get("status")),
+    "task_list":    lambda **kw: TASKS.list_all(),
+    "task_get":     lambda **kw: TASKS.get(kw["task_id"]),
+}
+```
+
+Four tools = four entries in the dispatch map. The model can create tasks, update their status, list all tasks, and get a specific task. No change to the agent loop.
+
+</details>
 
 From s07 onward, the task graph is the default for multi-step work. s03's Todo remains for quick single-session checklists.
 
@@ -117,9 +193,75 @@ From s07 onward, the task graph is the default for multi-step work. s03's Todo r
 ## Try It
 
 ```sh
-cd learn-claude-code
+cd /home/timywel/AI_Product/agent_learning
 python agents/s07_task_system.py
 ```
+
+
+<details>
+<summary><b>&#128269; Pseudocode: Task Graph Loop</b></summary>
+
+<pre><code>TOOL_HANDLERS = {
+    "task_create":  lambda **kw: TASKS.create(kw["subject"]),
+    "task_update":  lambda **kw: TASKS.update(kw["task_id"], kw.get("status")),
+    "task_list":    lambda **kw: TASKS.list_all(),
+    "task_get":     lambda **kw: TASKS.get(kw["task_id"]),
+}
+
+while True:
+    response = ask_LLM(messages)
+
+    if no_tools_needed:
+        return answer                    # done
+
+    for tool_call in response:
+        if tool_name.startswith("task_"):
+            result = dispatch_map[tool_name](**tool_call.input)
+            if "completed" in str(tool_call.input):
+                TASKS.unblock_dependents(task_id)
+        else:
+            result = dispatch_map[tool_name](**tool_call.input)
+        messages.append(result)
+</code></pre>
+
+<p><em>Key insight: Task graph persists on disk, survives compression and restarts.</em></p>
+</details>
+
+<details>
+<summary><b>&#128202; Interaction Flow: Task Graph Loop</b></summary>
+
+### Create dependent tasks
+
+```
+User --> LLM --> task_create("Step 1: parse config")
+              |
+          task_create("Step 2: validate", blockedBy=[1])
+              |
+      task graph written to .tasks/task_*.json (disk)
+```
+
+### Complete task unblocks dependents
+
+```
+Round 1:
+  User --> LLM --> task_update(1, status="completed")
+              |
+          load task_2.json
+          blockedBy.remove(1)
+          save task_2.json
+              |
+  task_2 status: pending --> ready to claim
+```
+
+### Parallel execution
+
+```
+  task_3 (blocked by 1)
+  task_4 (blocked by 1)    <-- task_1 completes, 3 and 4 unlock
+              |
+  two tasks can be assigned to different agents in parallel
+```
+</details>
 
 1. `Create 3 tasks: "Setup project", "Write code", "Write tests". Make them depend on each other in order.`
 2. `List all tasks and show the dependency graph`

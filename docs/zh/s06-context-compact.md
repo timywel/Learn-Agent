@@ -62,6 +62,24 @@ def micro_compact(messages: list) -> list:
     return messages
 ```
 
+<details>
+<summary>🤖 代码解释：micro_compact 微压缩</summary>
+
+```
+micro_compact(messages):
+    -- 找出所有 tool_result
+    -- 如果只有 1-2 个，不动
+    -- 如果超过 KEEP_RECENT 个：
+        -- 旧的结果 content 替换为 "[Previous: used read_file]"
+        -- 保留最近的几个完整结果
+
+    -- 每次 LLM 调用前静默执行
+    -- 不调用 LLM，不丢信息
+    -- 只是把长结果变短占位符
+```
+
+</details>
+
 2. **第二层 -- auto_compact**: token 超过阈值时, 保存完整对话到磁盘, 让 LLM 做摘要。
 
 ```python
@@ -85,7 +103,47 @@ def auto_compact(messages: list) -> list:
     ]
 ```
 
+<details>
+<summary>🤖 代码解释：auto_compact 自动压缩</summary>
+
+```
+auto_compact(messages):
+    -- 1. 保存完整对话到 .transcripts/{timestamp}.jsonl
+         （可恢复，历史没有丢失）
+
+    -- 2. 调用 LLM 做摘要
+         prompt = "Summarize this conversation for continuity..."
+
+    -- 3. messages 被替换为：
+         [{"role": "user", "content": "[Compressed]\n\n" + 摘要},
+          {"role": "assistant", "content": "Understood. Continuing."}]
+
+    -- 上下文从 ~50000 tokens 回到 ~2000 tokens
+    -- 对话继续
+```
+
+</details>
+
 3. **第三层 -- manual compact**: `compact` 工具按需触发同样的摘要机制。
+
+```python
+if tool_name == "compact":
+    messages[:] = auto_compact(messages)
+```
+
+<details>
+<summary>🤖 代码解释：compact 工具手动压缩</summary>
+
+```
+if tool_name == "compact":
+    -- 模型主动调用 compact 工具
+    -- 触发和 auto_compact 相同的逻辑
+    -- messages 被摘要替换
+
+模型可以自己决定什么时候该压缩了。
+```
+
+</details>
 
 4. 循环整合三层:
 
@@ -101,22 +159,41 @@ def agent_loop(messages: list):
             messages[:] = auto_compact(messages)       # Layer 3
 ```
 
+<details>
+<summary>🤖 代码解释：三层整合进循环</summary>
+
+```
+def agent_loop(messages):
+    while True:
+        micro_compact(messages)                        # 第一层: 每轮静默执行
+        if token数量 > 阈值:
+            messages[:] = auto_compact(messages)       # 第二层: 超阈值触发
+        response = 问LLM(messages)
+        # ... 执行工具 ...
+        if manual_compact_requested:
+            messages[:] = auto_compact(messages)       # 第三层: 模型主动触发
+```
+
+第一层每轮都跑（没东西压缩时零开销）。第二层 token 超阈值时跑（磁盘保存 + 摘要）。第三层模型显式调用 `compact` 时跑（按需触发，逻辑同第二层）。
+
+</details>
+
 完整历史通过 transcript 保存在磁盘上。信息没有真正丢失, 只是移出了活跃上下文。
 
-## 相对 s05 的变更
+## 变更内容
 
-| 组件           | 之前 (s05)       | 之后 (s06)                     |
-|----------------|------------------|--------------------------------|
-| Tools          | 5                | 5 (基础 + compact)             |
-| 上下文管理     | 无               | 三层压缩                       |
-| Micro-compact  | 无               | 旧结果 -> 占位符               |
-| Auto-compact   | 无               | token 阈值触发                 |
-| Transcripts    | 无               | 保存到 .transcripts/           |
+| 组件          | 之前 (s05)     | 之后 (s06)                    |
+|---------------|----------------|-------------------------------|
+| 工具          | 5              | 5 (base + compact)            |
+| 上下文管理    | 无             | 三层压缩机制                   |
+| 微压缩        | 无             | 旧结果 → 占位符               |
+| 自动压缩      | 无             | token 超阈值触发               |
+| 记录          | 无             | 保存到 .transcripts/          |
 
 ## 试一试
 
 ```sh
-cd learn-claude-code
+cd /home/timywel/AI_Product/agent_learning
 python agents/s06_context_compact.py
 ```
 
@@ -125,3 +202,37 @@ python agents/s06_context_compact.py
 1. `Read every Python file in the agents/ directory one by one` (观察 micro-compact 替换旧结果)
 2. `Keep reading files until compression triggers automatically`
 3. `Use the compact tool to manually compress the conversation`
+
+<details>
+<summary>📊 详细交互流程：三层压缩循环</summary>
+
+### 每轮: micro_compact
+
+```
+每次 LLM 调用前:
+  tool_result_count > KEEP_RECENT?
+      --> old_result.content = "[Previous: used read_file]"
+```
+
+### Token 阈值: auto_compact
+
+```
+活跃上下文 ~50000 tokens:
+  1. 保存到 .transcripts/{timestamp}.jsonl
+  2. LLM 摘要
+  3. messages = [summary, "continue"]
+  4. 活跃上下文回到 ~2000 tokens
+  5. 对话继续
+```
+
+### 手动压缩
+
+```
+用户 ──→ LLM ──→ compact()
+              ↓
+          和 auto_compact 相同的压缩逻辑
+              ↓
+          messages 被压缩，循环继续
+```
+
+</details>

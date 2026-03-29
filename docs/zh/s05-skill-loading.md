@@ -45,6 +45,21 @@ skills/
     SKILL.md       # ---\n name: code-review\n description: Review code\n ---\n ...
 ```
 
+<details>
+<summary>🤖 代码解释：技能目录结构</summary>
+
+```
+skills/
+  pdf/
+    SKILL.md       # --- name: pdf ... --- 完整内容
+  code-review/
+    SKILL.md       # --- name: code-review ... --- 完整内容
+```
+
+每个技能是一个目录, 里面有一个 `SKILL.md` 文件。文件有 YAML frontmatter (name, description) 和正文内容。目录名就是技能标识符。
+
+</details>
+
 2. SkillLoader 递归扫描 `SKILL.md` 文件, 用目录名作为技能标识。
 
 ```python
@@ -71,6 +86,26 @@ class SkillLoader:
         return f"<skill name=\"{name}\">\n{skill['body']}\n</skill>"
 ```
 
+<details>
+<summary>🤖 代码解释：SkillLoader 技能加载器</summary>
+
+```
+SkillLoader.__init__(skills_dir):
+    -- rglob 递归扫描所有 SKILL.md 文件
+    -- 解析 frontmatter 得到 meta 和 body
+    -- 用目录名作为技能名
+    -- self.skills[name] = {meta, body}
+
+SkillLoader.get_content("git"):
+    -- 查 self.skills["git"]
+    -- 返回 <skill name="git">...body...</skill>
+    -- 模型在 tool_result 中看到完整技能内容
+```
+
+模型知道有哪些技能 (便宜), 需要时再加载完整内容 (贵但精确)。
+
+</details>
+
 3. 第一层写入系统提示。第二层不过是 dispatch map 中的又一个工具。
 
 ```python
@@ -84,21 +119,39 @@ TOOL_HANDLERS = {
 }
 ```
 
-模型知道有哪些技能 (便宜), 需要时再加载完整内容 (贵)。
+<details>
+<summary>🤖 代码解释：两层注入机制</summary>
 
-## 相对 s04 的变更
+```
+# Layer 1: 系统提示（始终存在，便宜）
+SYSTEM = "You are a coding agent. Skills available:\n  - git: Git workflow helpers\n..."
 
-| 组件           | 之前 (s04)       | 之后 (s05)                     |
-|----------------|------------------|--------------------------------|
-| Tools          | 5 (基础 + task)  | 5 (基础 + load_skill)          |
-| 系统提示       | 静态字符串       | + 技能描述列表                 |
-| 知识库         | 无               | skills/\*/SKILL.md 文件        |
-| 注入方式       | 无               | 两层 (系统提示 + result)       |
+# Layer 2: 工具调用时注入（按需，精确）
+TOOL_HANDLERS = {
+    "load_skill": lambda **kw: SKILL_LOADER.get_content(kw["name"])
+}
+    -- 模型调用 load_skill("git")
+    -- 返回 <skill name="git">...完整内容...</skill>
+    -- 作为 tool_result 注入到 messages
+```
+
+系统提示放技能名称（便宜 ~100 tokens/skill），按需加载完整内容（贵 ~2000 tokens/技能，但只加载需要的）。
+
+</details>
+
+## 变更内容
+
+| 组件          | 之前 (s04)       | 之后 (s05)                    |
+|---------------|------------------|-------------------------------|
+| 工具          | 5 (base + task)  | 5 (base + load_skill)         |
+| 系统提示      | 静态字符串        | + 技能描述列表                 |
+| 知识          | 无               | skills/*/SKILL.md 文件        |
+| 注入方式      | 无               | 双层（system + tool_result） |
 
 ## 试一试
 
 ```sh
-cd learn-claude-code
+cd /home/timywel/AI_Product/agent_learning
 python agents/s05_skill_loading.py
 ```
 
@@ -108,3 +161,34 @@ python agents/s05_skill_loading.py
 2. `Load the agent-builder skill and follow its instructions`
 3. `I need to do a code review -- load the relevant skill first`
 4. `Build an MCP server using the mcp-builder skill`
+
+<details>
+<summary>📊 详细交互流程：技能加载循环</summary>
+
+### Layer 1: 系统提示（始终存在）
+
+```
+System prompt:
+  Skills available:
+    - git: Git workflow helpers     ~100 tokens
+    - test: Testing best practices
+    - pdf: PDF processing
+```
+
+### 按需加载流程
+
+```
+用户 ──→ LLM ──→ stop_reason="tool_use"
+              ↓
+          load_skill("git")
+              ↓
+          SkillLoader.get_content("git")
+              ↓
+          返回 <skill name="git">...full content...</skill>
+              ↓
+      LLM ──→ 使用 git 技能执行任务
+              ↓
+          stop_reason="end_turn" ──→ 返回答案
+```
+
+</details>

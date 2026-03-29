@@ -1,16 +1,16 @@
-# s09: Agent Teams
+# s09: Agent Teams (エージェントチーム)
 
 `s01 > s02 > s03 > s04 > s05 > s06 | s07 > s08 > [ s09 ] s10 > s11 > s12`
 
-> *"一人で終わらないなら、チームメイトに任せる"* -- 永続チームメイト + 非同期メールボックス。
+> *"タスクが大きすぎて一人では無理、チームメイトに委託"* -- 永続チームメイト + 非同期メールボックス。
 >
-> **Harness 層**: チームメールボックス -- 複数モデルをファイルで協調。
+> **Harness層**: チームメールボックス -- 複数モデル、ファイルで協調。
 
 ## 問題
 
-サブエージェント(s04)は使い捨てだ: 生成し、作業し、要約を返し、消滅する。アイデンティティもなく、呼び出し間の記憶もない。バックグラウンドタスク(s08)はシェルコマンドを実行するが、LLM誘導の意思決定はできない。
+サブエージェント (s04) は使い捨て: 生成、作业、返回摘要、消亡。アイデンティティなし、呼び出しをまたいだ記憶なし。バックグラウンドタスク (s08) はシェルコマンドを実行できるが、LLM誘導の意思決定はできない。
 
-本物のチームワークには: (1)単一プロンプトを超えて存続する永続エージェント、(2)アイデンティティとライフサイクル管理、(3)エージェント間の通信チャネルが必要だ。
+本物のチームワークには3つのものが必要: (1) 複数の対話を超えて存続する永続エージェント、(2) アイデンティティとライフサイクル管理、(3) エージェント間の通信チャネル。
 
 ## 解決策
 
@@ -35,9 +35,9 @@ Communication:
                    +---- alice.jsonl -> read + drain ---------+
 ```
 
-## 仕組み
+## 動作原理
 
-1. TeammateManagerがconfig.jsonでチーム名簿を管理する。
+1. TeammateManager が config.json を通じてチーム名簿を維持。
 
 ```python
 class TeammateManager:
@@ -49,7 +49,25 @@ class TeammateManager:
         self.threads = {}
 ```
 
-2. `spawn()`がチームメイトを作成し、そのエージェントループをスレッドで開始する。
+<details>
+<summary>🤖 コード解説：TeammateManager チーム管理器</summary>
+
+```
+TeammateManager(team_dir):
+    -- .team/ ディレクトリを作成
+    -- config.json をロード（チームメンバ名簿）
+    -- self.threads = {}  -- 各チームメイトのスレッドを追跡
+
+config.json 構造:
+    {"members": [
+        {"name": "alice", "role": "coder", "status": "working"},
+        {"name": "bob", "role": "reviewer", "status": "idle"}
+    ]}
+```
+
+</details>
+
+2. `spawn()` がチームメイトを作成、スレッド内で agent loop を起動。
 
 ```python
 def spawn(self, name: str, role: str, prompt: str) -> str:
@@ -63,7 +81,27 @@ def spawn(self, name: str, role: str, prompt: str) -> str:
     return f"Spawned teammate '{name}' (role: {role})"
 ```
 
-3. MessageBus: 追記専用のJSONLインボックス。`send()`がJSON行を追記し、`read_inbox()`がすべて読み取ってドレインする。
+<details>
+<summary>🤖 コード解説：spawn チームメイト生成</summary>
+
+```
+TEAM.spawn(name="alice", role="coder", prompt="あなたは coder..."):
+    -- config.json に alice を登録
+    -- status = "working"
+    -- threading.Thread(
+        target=self._teammate_loop,
+        args=(name, role, prompt),
+        daemon=True
+      ).start()
+    -- "Spawned teammate 'alice'" を返す
+    -- alice のスレッドがバックグラウンドで実行
+```
+
+各チームメイトは独立したスレッドで、自分の agent loop を実行。
+
+</details>
+
+3. MessageBus: 追記専用の JSONL インボックス。`send()` が1行追加; `read_inbox()` がすべて読んで空にする。
 
 ```python
 class MessageBus:
@@ -83,7 +121,25 @@ class MessageBus:
         return json.dumps(msgs, indent=2)
 ```
 
-4. 各チームメイトは各LLM呼び出しの前にインボックスを確認し、受信メッセージをコンテキストに注入する。
+<details>
+<summary>🤖 コード解説：MessageBus メッセージバス</summary>
+
+```
+BUS.send("lead", "alice", "このコードを確認して"):
+    -- メッセージオブジェクトを構成
+    -- alice.jsonl に追記（a モード）
+    -- JSONL = 1行1JSON、追記書き込みで競合なし
+
+BUS.read_inbox("alice"):
+    -- alice.jsonl のすべての行を読む
+    -- Python オブジェクトリストに解析
+    -- ファイルを空にする（write_text("")）-- drain-on-read
+    -- 各メッセージが必ず1回だけ処理されることを保証
+```
+
+</details>
+
+4. 各チームメイトは毎回复 LLM 呼び出し前にインボックスをチェック、受信メッセージをコンテキストに注入。
 
 ```python
 def _teammate_loop(self, name, role, prompt):
@@ -102,26 +158,93 @@ def _teammate_loop(self, name, role, prompt):
     self._find_member(name)["status"] = "idle"
 ```
 
-## s08からの変更点
+<details>
+<summary>🤖 コード解説：teammate_loop チームメイトループ</summary>
 
-| Component      | Before (s08)     | After (s09)                |
-|----------------|------------------|----------------------------|
-| Tools          | 6                | 9 (+spawn/send/read_inbox) |
-| Agents         | Single           | Lead + N teammates         |
-| Persistence    | None             | config.json + JSONL inboxes|
-| Threads        | Background cmds  | Full agent loops per thread|
-| Lifecycle      | Fire-and-forget  | idle -> working -> idle    |
-| Communication  | None             | message + broadcast        |
+```
+teammate_loop(name, role, prompt):
+    messages = [{"role": "user", "content": prompt}]
+        -- 各チームメイトは自分のシステムプロンプトから開始
+
+    for _ in range(50):
+        inbox = BUS.read_inbox(name)
+            -- 毎回复 LLM 呼び出し前にインボックスを checks
+            -- メッセージがあればコンテキストに注入
+
+        response = LLMを呼ぶ(messages)
+        if ツール不要:
+            break
+        ツールを実行...
+
+    self._find_member(name)["status"] = "idle"
+        -- 作業完了、idle ステータスになる
+```
+
+</details>
+
+## 変更内容
+
+| コンポーネント          | 以前 (s08)             | 以後 (s09)                    |
+|---------------|------------------------|-------------------------------|
+| ツール          | 6                      | 9 (+spawn/send/read_inbox)    |
+| エージェント        | 单一                   | 领导 + N チームメイト                |
+| 永続化        | なし                     | config.json + JSONL インボックス     |
+| スレッド          | バックグラウンドコマンド               | 各チームメイト1つの完全な agent loop    |
+| ライフサイクル      | 使い捨て               | idle -> working -> idle       |
+| 通信          | なし                     | message + broadcast            |
 
 ## 試してみる
 
 ```sh
-cd learn-claude-code
+cd /home/timywel/AI_Product/agent_learning
 python agents/s09_agent_teams.py
 ```
+
+試してみるプロンプト（英文プロンプトはLLMにより效果好し、中文でも可）:
 
 1. `Spawn alice (coder) and bob (tester). Have alice send bob a message.`
 2. `Broadcast "status update: phase 1 complete" to all teammates`
 3. `Check the lead inbox for any messages`
-4. `/team`と入力してステータス付きのチーム名簿を確認する
-5. `/inbox`と入力してリーダーのインボックスを手動確認する
+4. `/team` と入力してステータス付きチーム名簿を確認
+5. `/inbox` と入力してリーズのインボックスを手動確認
+
+<details>
+<summary>📊 詳細なやり取りフロー：チームループ</summary>
+
+### 領導がチームメイトを生成
+
+```
+領導 ──→ LLM ──→ spawn(name="alice", role="coder", prompt="...")
+              ↓
+          スレッドを作成 --> alice agent loop を実行
+              ↓
+          alice.jsonl インボックスが作成
+```
+
+### チームメイトループ (alice)
+
+```
+alice スレッド:
+  while True:
+    inbox = BUS.read_inbox("alice")
+        ↓
+    if メッセージ --> alice の messages に注入
+        ↓
+    LLM ──→ ツールを実行
+        ↓
+    stop_reason != "tool_use" --> idle ステータス
+```
+
+### 領導 → チームメイトがメッセージ送信
+
+```
+領導 ──→ LLM ──→ send(to="alice", content="...")
+              ↓
+          BUS.send("lead", "alice", "...")
+              ↓
+          alice.jsonl に {from:"lead", content:"..."} を追記
+              ↓
+      alice の次回 read_inbox がメッセージを受信
+```
+
+</details>

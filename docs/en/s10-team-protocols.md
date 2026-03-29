@@ -55,6 +55,24 @@ def handle_shutdown_request(teammate: str) -> str:
     return f"Shutdown request {req_id} sent (status: pending)"
 ```
 
+<details>
+<summary>🤖 Code Explanation: Initiate shutdown request</summary>
+
+```
+shutdown_requests = {}
+
+def handle_shutdown_request(teammate):
+    req_id = str(uuid.uuid4())[:8]
+    shutdown_requests[req_id] = {"target": teammate, "status": "pending"}
+    BUS.send("lead", teammate, "Please shut down gracefully.",
+             "shutdown_request", {"request_id": req_id})
+    return f"Shutdown request {req_id} sent (status: pending)"
+```
+
+Lead generates a unique `req_id`, stores it in `shutdown_requests`, and sends a `shutdown_request` message through the teammate's inbox. Status is `pending` until the teammate responds.
+
+</details>
+
 2. The teammate receives the request and responds with approve/reject.
 
 ```python
@@ -66,6 +84,23 @@ if tool_name == "shutdown_response":
              "shutdown_response",
              {"request_id": req_id, "approve": approve})
 ```
+
+<details>
+<summary>🤖 Code Explanation: Teammate approve/reject</summary>
+
+```
+if tool_name == "shutdown_response":
+    req_id = args["request_id"]
+    approve = args["approve"]
+    shutdown_requests[req_id]["status"] = "approved" if approve else "rejected"
+    BUS.send(sender, "lead", args.get("reason", ""),
+             "shutdown_response",
+             {"request_id": req_id, "approve": approve})
+```
+
+Teammate reads the inbox, finds the `shutdown_request`, calls `shutdown_response` with `approve=true` (finish and exit) or `approve=false` (keep working). The response is sent back to the lead's inbox.
+
+</details>
 
 3. Plan approval follows the identical pattern. The teammate submits a plan (generating a request_id), the lead reviews (referencing the same request_id).
 
@@ -79,6 +114,28 @@ def handle_plan_review(request_id, approve, feedback=""):
              "plan_approval_response",
              {"request_id": request_id, "approve": approve})
 ```
+
+<details>
+<summary>🤖 Code Explanation: Plan approval same FSM</summary>
+
+```
+plan_requests = {}
+
+def handle_plan_review(request_id, approve, feedback=""):
+    req = plan_requests[request_id]
+    req["status"] = "approved" if approve else "rejected"
+    BUS.send("lead", req["from"], feedback,
+             "plan_approval_response",
+             {"request_id": request_id, "approve": approve})
+```
+
+Plan approval uses the exact same FSM as shutdown:
+- `pending` -> `approved` (teammate proceeds with plan)
+- `pending` -> `rejected` (teammate revises and resubmits)
+
+The same `pending -> approved | rejected` state machine drives any request-response protocol.
+
+</details>
 
 One FSM, two applications. The same `pending -> approved | rejected` state machine handles any request-response protocol.
 
@@ -95,9 +152,78 @@ One FSM, two applications. The same `pending -> approved | rejected` state machi
 ## Try It
 
 ```sh
-cd learn-claude-code
+cd /home/timywel/AI_Product/agent_learning
 python agents/s10_team_protocols.py
 ```
+
+
+<details>
+<summary><b>&#128269; Pseudocode: Request-Response Protocol Loop</b></summary>
+
+<pre><code>shutdown_requests = {}
+plan_requests = {}
+
+def handle_shutdown_request(teammate):
+    req_id = generate_uuid()
+    shutdown_requests[req_id] = {"target": teammate, "status": "pending"}
+    BUS.send("lead", teammate, "Please shut down gracefully.",
+             "shutdown_request", {"request_id": req_id})
+    return "Shutdown request " + req_id + " sent"
+
+def handle_shutdown_response(req_id, approve):
+    shutdown_requests[req_id]["status"] = "approved" if approve else "rejected"
+    BUS.send(teammate, "lead", reason,
+             "shutdown_response", {"request_id": req_id, "approve": approve})
+
+# In LLM loop:
+for tool_call in response:
+    if tool_name == "shutdown_response":
+        handle_shutdown_response(req_id, approve)
+    ...
+</code></pre>
+
+<p><em>Key insight: One FSM (pending --> approved | rejected) works for all request-response protocols.</em></p>
+</details>
+
+<details>
+<summary><b>&#128202; Interaction Flow: Request-Response Protocol Loop</b></summary>
+
+### Shutdown protocol
+
+```
+Lead --> LLM --> shutdown_request(teammate="alice")
+              |
+          generate req_id="abc"
+          shutdown_requests["abc"] = {target:"alice", status:"pending"}
+          BUS.send("lead", "alice", ..., "shutdown_request", {req_id:"abc"})
+              |
+      alice:
+          read_inbox("alice") --> shutdown_request {req_id:"abc"}
+              |
+          LLM --> shutdown_response(req_id="abc", approve=true)
+              |
+          BUS.send("alice", "lead", ..., "shutdown_response", {req_id:"abc", approve:true})
+              |
+      Lead:
+          shutdown_requests["abc"]["status"] = "approved"
+```
+
+### Plan approval protocol (isomorphic)
+
+```
+Teammate --> LLM --> plan_request(req_id="xyz", plan="refactor auth")
+              |
+          plan_requests["xyz"] = {from:"alice", plan:"...", status:"pending"}
+              |
+      Lead:
+          read_inbox("lead") --> plan_request {req_id:"xyz", plan:"..."}
+              |
+          LLM --> plan_response(req_id="xyz", approve=false)
+              |
+          BUS.send("lead", "alice", "rejection reason",
+                   "plan_approval_response", {req_id:"xyz", approve:false})
+```
+</details>
 
 1. `Spawn alice as a coder. Then request her shutdown.`
 2. `List teammates to see alice's status after shutdown approval`

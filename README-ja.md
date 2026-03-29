@@ -1,4 +1,4 @@
-# Learn Claude Code -- 真の Agent のための Harness Engineering
+# Learn Agent -- 真の Agent のための Harness Engineering
 
 [English](./README.md) | [中文](./README-zh.md) | [日本語](./README-ja.md)
 
@@ -233,8 +233,8 @@ def agent_loop(messages):
 ## クイックスタート
 
 ```sh
-git clone https://github.com/shareAI-lab/learn-claude-code
-cd learn-claude-code
+git clone https://github.com/timywel/Learn-Agent
+cd Learn-Agent
 pip install -r requirements.txt
 cp .env.example .env   # .env を編集して ANTHROPIC_API_KEY を入力
 
@@ -288,7 +288,7 @@ s08  バックグラウンドタスク   [6]     s10  チームプロトコル  
 ## プロジェクト構成
 
 ```
-learn-claude-code/
+Learn-Agent/
 |
 |-- agents/                        # Python リファレンス実装 (s01-s12 + s_full 総括)
 |-- docs/{en,zh,ja}/               # メンタルモデル優先のドキュメント (3言語)
@@ -355,7 +355,7 @@ claw agent = agent core + heartbeat + cron + IM chat + memory + soul
 ```
 
 ```
-learn-claude-code                   claw0
+Learn-Agent                        claw0
 (agent harness コア:                 (能動的な常時稼働 harness:
  ループ、ツール、計画、                ハートビート、cron、IM チャネル、
  チーム、worktree 分離)                メモリ、Soul パーソナリティ)

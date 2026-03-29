@@ -1,5 +1,5 @@
 [English](./README.md) | [中文](./README-zh.md) | [日本語](./README-ja.md)
-# Learn Claude Code -- Harness Engineering for Real Agents
+# Learn Agent -- Harness Engineering for Real-World AI Agents
 
 ## The Model IS the Agent
 
@@ -21,8 +21,6 @@ The proof is written in history:
 
 - **2019 -- DeepMind AlphaStar masters StarCraft II.** AlphaStar [beat professional players 10-1](https://deepmind.google/blog/alphastar-mastering-the-real-time-strategy-game-starcraft-ii/) in a closed-door match, and later achieved [Grandmaster status](https://www.nature.com/articles/d41586-019-03298-6) on European servers -- top 0.15% of 90,000 players. A game with imperfect information, real-time decisions, and a combinatorial action space that dwarfs chess and Go. The agent? A model. Trained. Not scripted.
 
-- **2019 -- Tencent Jueyu dominates Honor of Kings.** Tencent AI Lab's "Jueyu" [defeated KPL professional players](https://www.jiemian.com/article/3371171.html) in a full 5v5 match at the World Champion Cup. In 1v1 mode, pros won only [1 out of 15 games and never survived past 8 minutes](https://developer.aliyun.com/article/851058). Training intensity: one day equaled 440 human years. By 2021, Jueyu surpassed KPL pros across the full hero pool. No handcrafted matchup tables. No scripted compositions. A model that learned the entire game from scratch through self-play.
-
 - **2024-2025 -- LLM agents reshape software engineering.** Claude, GPT, Gemini -- large language models trained on the entirety of human code and reasoning -- are deployed as coding agents. They read codebases, write implementations, debug failures, coordinate in teams. The architecture is identical to every agent before them: a trained model, placed in an environment, given tools to perceive and act. The only difference is the scale of what they've learned and the generality of the tasks they solve.
 
 Every one of these milestones shares the same truth: **the "agent" is never the surrounding code. The agent is always the model.**
@@ -43,7 +41,7 @@ Those systems are dead on arrival: fragile, unscalable, fundamentally incapable 
 
 When someone says "I'm developing an agent," they can only mean one of two things:
 
-**1. Training the model.** Adjusting weights through reinforcement learning, fine-tuning, RLHF, or other gradient-based methods. Collecting task-process data -- the actual sequences of perception, reasoning, and action in real domains -- and using it to shape the model's behavior. This is what DeepMind, OpenAI, Tencent AI Lab, and Anthropic do. This is agent development in the truest sense.
+**1. Training the model.** Adjusting weights through reinforcement learning, fine-tuning, RLHF, or other gradient-based methods. Collecting task-process data -- the actual sequences of perception, reasoning, and action in real domains -- and using it to shape the model's behavior. This is what DeepMind, OpenAI, and Anthropic do. This is agent development in the truest sense.
 
 **2. Building the harness.** Writing the code that gives the model an environment to operate in. This is what most of us do, and it is the focus of this repository.
 
@@ -83,13 +81,9 @@ You are not writing the intelligence. You are building the world the intelligenc
 
 **Build great harnesses. The agent will do the rest.**
 
-### Why Claude Code -- A Masterclass in Harness Engineering
+### Why Claude Code as the Teaching Subject
 
-Why does this repository dissect Claude Code specifically?
-
-Because Claude Code is the most elegant and fully-realized agent harness we have seen. Not because of any single clever trick, but because of what it *doesn't* do: it doesn't try to be the agent. It doesn't impose rigid workflows. It doesn't second-guess the model with elaborate decision trees. It provides the model with tools, knowledge, context management, and permission boundaries -- then gets out of the way.
-
-Look at what Claude Code actually is, stripped to its essence:
+This repository reverse-engineers Claude Code not because it is the only agent implementation, but because it is the **cleanest teaching specimen**: no unnecessary abstractions, no over-engineering, every component's responsibility is crystal clear.
 
 ```
 Claude Code = one agent loop
@@ -105,9 +99,7 @@ Claude Code = one agent loop
 
 That's it. That's the entire architecture. Every component is a harness mechanism -- a piece of the world built for the agent to inhabit. The agent itself? It's Claude. A model. Trained by Anthropic on the full breadth of human reasoning and code. The harness doesn't make Claude smart. Claude is already smart. The harness gives Claude hands, eyes, and a workspace.
 
-This is why Claude Code is the ideal teaching subject: **it demonstrates what happens when you trust the model and focus your engineering on the harness.** Every session in this repository (s01-s12) reverse-engineers one harness mechanism from Claude Code's architecture. By the end, you understand not just how Claude Code works, but the universal principles of harness engineering that apply to any agent in any domain.
-
-The lesson is not "copy Claude Code." The lesson is: **the best agent products are built by engineers who understand that their job is harness, not intelligence.**
+By the end of the 12 sessions, you won't just understand how Claude Code works -- you'll understand the universal principles of harness engineering that apply to any agent in any domain.
 
 ---
 
@@ -232,8 +224,8 @@ Treat the team JSONL mailbox protocol in this repo as a teaching implementation,
 ## Quick Start
 
 ```sh
-git clone https://github.com/shareAI-lab/learn-claude-code
-cd learn-claude-code
+git clone https://github.com/timywel/Learn-Agent
+cd Learn-Agent
 pip install -r requirements.txt
 cp .env.example .env   # Edit .env with your ANTHROPIC_API_KEY
 
@@ -287,13 +279,13 @@ s08  Background Tasks        [6]     s10  Team Protocols          [12]
 ## Architecture
 
 ```
-learn-claude-code/
+Learn-Agent/
 |
 |-- agents/                        # Python reference implementations (s01-s12 + s_full capstone)
 |-- docs/{en,zh,ja}/               # Mental-model-first documentation (3 languages)
 |-- web/                           # Interactive learning platform (Next.js)
-|-- skills/                        # Skill files for s05
-+-- .github/workflows/ci.yml      # CI: typecheck + build
+|-- skills/                         # Skill files for s05
++-- .github/workflows/ci.yml       # CI: typecheck + build
 ```
 
 ## Documentation
@@ -354,24 +346,12 @@ claw agent = agent core + heartbeat + cron + IM chat + memory + soul
 ```
 
 ```
-learn-claude-code                   claw0
-(agent harness core:                (proactive always-on harness:
- loop, tools, planning,              heartbeat, cron, IM channels,
+Learn-Agent                         claw0
+(agent harness core:               (proactive always-on harness:
+ loop, tools, planning,             heartbeat, cron, IM channels,
  teams, worktree isolation)          memory, soul personality)
 ```
-
-## About
-<img width="260" src="https://github.com/user-attachments/assets/fe8b852b-97da-4061-a467-9694906b5edf" /><br>
-
-Scan with Wechat to follow us,
-or follow on X: [shareAI-Lab](https://x.com/baicai003)
 
 ## License
 
 MIT
-
----
-
-**The model is the agent. The code is the harness. Build great harnesses. The agent will do the rest.**
-
-**Bash is all you need. Real agents are all the universe needs.**

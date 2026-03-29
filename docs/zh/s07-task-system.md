@@ -66,6 +66,26 @@ class TaskManager:
         return json.dumps(task, indent=2)
 ```
 
+<details>
+<summary>🤖 代码解释：TaskManager 创建任务</summary>
+
+```
+TASKS.create("实现用户认证模块"):
+    -- 生成新 id = _max_id() + 1
+    -- 创建 task 对象:
+         {"id": 1,
+          "subject": "实现用户认证模块",
+          "status": "pending",
+          "blockedBy": [],    -- 前置依赖，空 = 可直接开始
+          "blocks": [],       -- 后续依赖
+          "owner": ""}        -- 无人认领
+    -- 写入 .tasks/task_1.json
+```
+
+每个任务一个 JSON 文件，磁盘持久化，压缩也不丢。
+
+</details>
+
 2. **依赖解除**: 完成任务时, 自动将其 ID 从其他任务的 `blockedBy` 中移除, 解锁后续任务。
 
 ```python
@@ -76,6 +96,29 @@ def _clear_dependency(self, completed_id):
             task["blockedBy"].remove(completed_id)
             self._save(task)
 ```
+
+<details>
+<summary>🤖 代码解释：依赖自动解除</summary>
+
+```
+TASKS.update(1, status="completed"):
+    -- 加载 task_1.json
+    -- status = "completed"
+    -- 调用 _clear_dependency(1)
+
+_clear_dependency(1):
+    -- 遍历所有 task_*.json
+    -- 如果 task_X 的 blockedBy 里有 1
+         -- 从 blockedBy 中移除 1
+         -- 保存 task_X.json
+
+    -- task_2 和 task_3 的 blockedBy=[1] 变为 []
+    -- 它们从 "blocked" 变成 "ready to claim"
+```
+
+自动传播完成状态，解锁下游任务。
+
+</details>
 
 3. **状态变更 + 依赖关联**: `update` 处理状态转换和依赖边。
 
@@ -90,6 +133,23 @@ def update(self, task_id, status=None,
     self._save(task)
 ```
 
+<details>
+<summary>🤖 代码解释：update 状态变更 + 依赖关联</summary>
+
+```
+def update(task_id, status=None, add_blocked_by=None, add_blocks=None):
+    task = self._load(task_id)
+    if status:
+        task["status"] = status
+        if status == "completed":
+            self._clear_dependency(task_id)    # 自动解锁下游任务
+    self._save(task)
+```
+
+`update()` 同时处理状态变更和依赖关系。当 `status="completed"` 时，自动调用 `_clear_dependency()` 解锁所有等待该任务的任务。
+
+</details>
+
 4. 四个任务工具加入 dispatch map。
 
 ```python
@@ -102,22 +162,43 @@ TOOL_HANDLERS = {
 }
 ```
 
+<details>
+<summary>🤖 代码解释：四个任务工具</summary>
+
+```
+TOOL_HANDLERS = {
+    "task_create": lambda **kw: TASKS.create(kw["subject"])
+        -- 创建新任务，返回 JSON
+
+    "task_update": lambda **kw: TASKS.update(kw["task_id"], kw.get("status"))
+        -- 更新状态，触发依赖传播
+
+    "task_list":   lambda **kw: TASKS.list_all()
+        -- 列出所有任务
+
+    "task_get":    lambda **kw: TASKS.get(kw["task_id"])
+        -- 获取单个任务详情
+}
+```
+
 从 s07 起, 任务图是多步工作的默认选择。s03 的 Todo 仍可用于单次会话内的快速清单。
 
-## 相对 s06 的变更
+</details>
 
-| 组件 | 之前 (s06) | 之后 (s07) |
-|---|---|---|
-| Tools | 5 | 8 (`task_create/update/list/get`) |
-| 规划模型 | 扁平清单 (仅内存) | 带依赖关系的任务图 (磁盘) |
-| 关系 | 无 | `blockedBy` + `blocks` 边 |
-| 状态追踪 | 做完没做完 | `pending` -> `in_progress` -> `completed` |
-| 持久化 | 压缩后丢失 | 压缩和重启后存活 |
+## 变更内容
+
+| 组件          | 之前 (s06)              | 之后 (s07)                       |
+|---------------|-------------------------|----------------------------------|
+| 工具          | 5                       | 8 (task_create/update/list/get)   |
+| 规划模型      | 扁平清单（内存）         | 任务图 + 依赖关系（磁盘）          |
+| 关系          | 无                      | `blockedBy` + `blocks` 边         |
+| 状态跟踪      | 完成与否                | pending → in_progress → completed |
+| 持久化        | 压缩时丢失              | 压缩和重启都能存活                 |
 
 ## 试一试
 
 ```sh
-cd learn-claude-code
+cd /home/timywel/AI_Product/agent_learning
 python agents/s07_task_system.py
 ```
 
@@ -127,3 +208,40 @@ python agents/s07_task_system.py
 2. `List all tasks and show the dependency graph`
 3. `Complete task 1 and then list tasks to see task 2 unblocked`
 4. `Create a task board for refactoring: parse -> transform -> emit -> test, where transform and emit can run in parallel after parse`
+
+<details>
+<summary>📊 详细交互流程：任务图循环</summary>
+
+### 创建有依赖的任务
+
+```
+用户 ──→ LLM ──→ task_create("Step 1: parse config")
+              ↓
+          task_create("Step 2: validate", blockedBy=[1])
+              ↓
+      任务图写入 .tasks/task_*.json（磁盘）
+```
+
+### 完成任务自动解锁
+
+```
+第1轮:
+  用户 ──→ LLM ──→ task_update(1, status="completed")
+              ↓
+          加载 task_2.json
+          blockedBy.remove(1)
+          保存 task_2.json
+              ↓
+  task_2 状态: pending --> 可以认领了
+```
+
+### 并行执行
+
+```
+  task_3 (blocked by 1)
+  task_4 (blocked by 1)    <-- task_1 完成后，3 和 4 同时解锁
+              ↓
+  两个任务可以分配给不同 agent 并行执行
+```
+
+</details>

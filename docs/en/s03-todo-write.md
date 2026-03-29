@@ -52,6 +52,28 @@ class TodoManager:
         return self.render()
 ```
 
+<details>
+<summary>🤖 Code Explanation: TodoManager stores validated items</summary>
+
+```
+def update(items):
+    validated = []
+    in_progress_count = 0
+    for item in items:
+        status = item.get("status", "pending")
+        if status == "in_progress":
+            in_progress_count += 1
+        validated.append({id, text, status})
+    if in_progress_count > 1:
+        raise ValueError("Only one task can be in_progress")  # enforce one at a time
+    self.items = validated
+    return self.render()
+```
+
+The TodoManager stores the full task list in memory. Only one item is allowed to be `in_progress` at any time -- this forces sequential focus.
+
+</details>
+
 2. The `todo` tool goes into the dispatch map like any other tool.
 
 ```python
@@ -60,6 +82,20 @@ TOOL_HANDLERS = {
     "todo": lambda **kw: TODO.update(kw["items"]),
 }
 ```
+
+<details>
+<summary>🤖 Code Explanation: todo tool in dispatch map</summary>
+
+```
+TOOL_HANDLERS = {
+    # ...base tools...
+    "todo": lambda **kw: TODO.update(kw["items"]),
+}
+```
+
+`todo` is just another tool. It goes into `TOOL_HANDLERS` the same way as `read_file` or `bash`. The loop never changes.
+
+</details>
 
 3. A nag reminder injects a nudge if the model goes 3+ rounds without calling `todo`.
 
@@ -72,6 +108,23 @@ if rounds_since_todo >= 3 and messages:
             "text": "<reminder>Update your todos.</reminder>",
         })
 ```
+
+<details>
+<summary>🤖 Code Explanation: Nag reminder injection</summary>
+
+```
+if rounds_since_todo >= 3 and messages:
+    last = messages[-1]
+    if last["role"] == "user" and isinstance(last.get("content"), list):
+        last["content"].insert(0, {
+            "type": "text",
+            "text": "<reminder>Update your todos.</reminder>",
+        })
+```
+
+If the model hasn't called `todo` for 3+ rounds, inject a `<reminder>` tag into the last tool result. The LLM sees it on the next turn and is pressured to call `todo` to dismiss it.
+
+</details>
 
 The "one in_progress at a time" constraint forces sequential focus. The nag reminder creates accountability.
 
@@ -87,9 +140,66 @@ The "one in_progress at a time" constraint forces sequential focus. The nag remi
 ## Try It
 
 ```sh
-cd learn-claude-code
+cd /home/timywel/AI_Product/agent_learning
 python agents/s03_todo_write.py
 ```
+
+
+<details>
+<summary><b>&#128269; Pseudocode: TodoWrite + Nag Loop</b></summary>
+
+<pre><code>while True:
+    if rounds_since_todo >= 3:
+        inject "<reminder>Update your todos.</reminder>"   # nag
+
+    response = ask_LLM(messages)
+
+    if no_tools_needed:
+        return answer                    # done
+
+    for tool_call in response:
+        tool_name = tool_call.name
+        if tool_name == "todo":
+            result = TodoManager.update(tool_call.items)
+        else:
+            result = dispatch_map[tool_name](**tool_call.args)
+        messages.append(result)
+</code></pre>
+
+<p><em>Key insight: Only one in_progress task at a time + nag reminders = focused sequential work + accountability.</em></p>
+</details>
+
+<details>
+<summary><b>&#128202; Interaction Flow: TodoWrite + Nag Loop</b></summary>
+
+### Normal flow (two-turn)
+
+```
+User --> LLM --> stop_reason="tool_use"
+              |
+          tool_call: todo([...])
+              |
+          TodoManager.update() --> render todo list
+              |
+Round 2:
+  LLM --> stop_reason="end_turn" --> Return answer
+```
+
+### Nag reminder flow
+
+```
+Round 1: normal tool calls...
+Round 2: normal tool calls...
+Round 3:
+  LLM --> stop_reason="tool_use"
+              |
+          rounds_since_todo >= 3? --> yes
+              |
+          inject "<reminder>Update your todos.</reminder>"
+              |
+  Nag pressure --> LLM calls todo([...])
+```
+</details>
 
 1. `Refactor the file hello.py: add type hints, docstrings, and a main guard`
 2. `Create a Python package with __init__.py, utils.py, and tests/test_utils.py`

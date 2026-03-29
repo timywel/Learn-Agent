@@ -26,8 +26,8 @@ Control plane (.tasks/)             Execution plane (.worktrees/)
 |   worktree: "ui-login"       |   task_id: 2             |
 +------------------+                +------------------------+
                                     |
-                          index.json (worktree registry)
-                          events.jsonl (lifecycle log)
+                          index.json (worktree 注册表)
+                          events.jsonl (生命周期日志)
 
 State machines:
   Task:     pending -> in_progress -> completed
@@ -42,6 +42,30 @@ State machines:
 TASKS.create("Implement auth refactor")
 # -> .tasks/task_1.json  status=pending  worktree=""
 ```
+
+<details>
+<summary>🤖 代码解释：TASKS.create 创建任务</summary>
+
+```
+TASKS.create("实现认证重构"):
+    -- 写入 .tasks/task_1.json
+    -- status = "pending"
+    -- worktree = ""
+    -- return task_id = 1
+
+.task_1.json 内容:
+{
+    "id": 1,
+    "description": "实现认证重构",
+    "status": "pending",
+    "worktree": "",
+    "owner": null
+}
+```
+
+先持久化目标，再分配资源。任务 ID 是后续绑定 worktree 的钥匙。
+
+</details>
 
 2. **创建 worktree 并绑定任务。** 传入 `task_id` 自动将任务推进到 `in_progress`。
 
@@ -62,12 +86,51 @@ def bind_worktree(self, task_id, worktree):
     self._save(task)
 ```
 
+<details>
+<summary>🤖 代码解释：创建任务 → worktree → 绑定</summary>
+
+```
+1. TASKS.create("实现认证重构"):
+     写入 .tasks/task_1.json
+     status="pending", worktree=""
+
+2. WORKTREES.create("auth-refactor", task_id=1):
+     git worktree add -b wt/auth-refactor .worktrees/auth-refactor HEAD
+     index.json 新增一条记录
+
+3. bind_worktree(task_id=1, worktree="auth-refactor"):
+     task_1.json: worktree="auth-refactor", status="in_progress"
+```
+
+任务和 worktree 通过 task_id 双向绑定。
+
+</details>
+
 3. **在 worktree 中执行命令。** `cwd` 指向隔离目录。
 
 ```python
 subprocess.run(command, shell=True, cwd=worktree_path,
                capture_output=True, text=True, timeout=300)
 ```
+
+<details>
+<summary>🤖 代码解释：cwd 隔离执行</summary>
+
+```
+在 worktree "auth-refactor" 中执行命令:
+    -- worktree_path = ".worktrees/auth-refactor"
+    -- subprocess.run(command, cwd=worktree_path, ...)
+    -- 所有文件操作都在隔离目录内
+
+在 worktree "ui-login" 中执行命令:
+    -- worktree_path = ".worktrees/ui-login"
+    -- subprocess.run(command, cwd=worktree_path, ...)
+    -- 两个任务的操作完全隔离，永不碰撞
+```
+
+`cwd` 参数让每次命令执行都限制在对应 worktree 目录内，实现目录级隔离。
+
+</details>
 
 4. **收尾。** 两种选择:
    - `worktree_keep(name)` -- 保留目录供后续使用。
@@ -81,6 +144,26 @@ def remove(self, name, force=False, complete_task=False):
         self.tasks.unbind_worktree(wt["task_id"])
         self.events.emit("task.completed", ...)
 ```
+
+<details>
+<summary>🤖 代码解释：worktree_remove 拆除 + 完成</summary>
+
+```
+worktree_remove("auth-refactor", complete_task=True):
+    -- git worktree remove .worktrees/auth-refactor
+    -- 物理删除 worktree 目录
+
+    if complete_task:
+        TASKS.update(task_id=1, status="completed")
+        -- task_1 标记为完成
+
+        TASKS.unbind_worktree(task_id=1)
+        -- task_1 的 worktree 字段清空
+
+        events.jsonl 写入 task.completed 事件
+```
+
+</details>
 
 5. **事件流。** 每个生命周期步骤写入 `.worktrees/events.jsonl`:
 
@@ -97,20 +180,42 @@ def remove(self, name, force=False, complete_task=False):
 
 崩溃后从 `.tasks/` + `.worktrees/index.json` 重建现场。会话记忆是易失的; 磁盘状态是持久的。
 
-## 相对 s11 的变更
+<details>
+<summary>🤖 代码解释：events.jsonl 事件流</summary>
 
-| 组件               | 之前 (s11)                 | 之后 (s12)                                   |
-|--------------------|----------------------------|----------------------------------------------|
-| 协调               | 任务板 (owner/status)      | 任务板 + worktree 显式绑定                   |
-| 执行范围           | 共享目录                   | 每个任务独立目录                             |
-| 可恢复性           | 仅任务状态                 | 任务状态 + worktree 索引                     |
-| 收尾               | 任务完成                   | 任务完成 + 显式 keep/remove                  |
-| 生命周期可见性     | 隐式日志                   | `.worktrees/events.jsonl` 显式事件流         |
+```
+events.jsonl 每行一个 JSON 事件:
+
+{"event": "worktree.create.before", "ts": ...}
+{"event": "worktree.create.after",  "ts": ...}
+{"event": "worktree.remove.before", "ts": ...}
+{"event": "worktree.remove.after",  "ts": ...}
+{"event": "task.completed",         "ts": ...}
+
+事件驱动:
+    -- 监听器可以订阅事件类型做进一步处理
+    -- 日志可用于审计和崩溃重建
+    -- .tasks/ + index.json 可恢复完整状态
+```
+
+事件流提供完整的生命周期可见性，支持审计、调试和崩溃恢复。
+
+</details>
+
+## 变更内容
+
+| 组件              | 之前 (s11)               | 之后 (s12)                                  |
+|-------------------|--------------------------|---------------------------------------------|
+| 协调              | 任务板（owner/status）    | 任务板 + 显式 worktree 绑定                  |
+| 执行范围          | 共享目录                 | 任务作用域隔离目录                           |
+| 可恢复性          | 只有任务状态             | 任务状态 + worktree 索引                    |
+| 拆除              | 任务完成                | 显式 keep/remove                           |
+| 生命周期可见性    | 日志隐含                | `.worktrees/events.jsonl` 显式事件           |
 
 ## 试一试
 
 ```sh
-cd learn-claude-code
+cd /home/timywel/AI_Product/agent_learning
 python agents/s12_worktree_task_isolation.py
 ```
 
@@ -121,3 +226,48 @@ python agents/s12_worktree_task_isolation.py
 3. `Run "git status --short" in worktree "auth-refactor".`
 4. `Keep worktree "ui-login", then list worktrees and inspect events.`
 5. `Remove worktree "auth-refactor" with complete_task=true, then list tasks/worktrees/events.`
+
+<details>
+<summary>📊 详细交互流程：Worktree 隔离循环</summary>
+
+### 创建任务 --> worktree --> 绑定
+
+```
+1. TASKS.create("重构认证模块")
+      ↓
+   .tasks/task_1.json  status=pending  worktree=""
+
+2. WORKTREES.create("auth-refactor", task_id=1)
+      ↓
+   git worktree add -b wt/auth-refactor .worktrees/auth-refactor HEAD
+      ↓
+3. bind_worktree(task_id=1, worktree="auth-refactor")
+      ↓
+   task_1.json: worktree="auth-refactor", status="in_progress"
+```
+
+### 隔离执行
+
+```
+任务 1 (alice) 在 auth-refactor/ 目录工作
+任务 2 (bob)   在 ui-login/ 目录工作
+
+alice 修改 auth-refactor/src/auth.py   <-- 隔离
+bob   修改 ui-login/src/login.py     <-- 隔离
+         ↓
+    两个任务永不碰撞，可以安全并行
+```
+
+### 清理
+
+```
+worktree_remove("auth-refactor", complete_task=True):
+      ↓
+  git worktree remove .worktrees/auth-refactor
+      ↓
+  TASKS.update(task_id=1, status="completed")
+      ↓
+  events.jsonl 追加: task.completed
+```
+
+</details>

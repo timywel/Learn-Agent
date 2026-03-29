@@ -1,20 +1,20 @@
-# s10: Team Protocols
+# s10: Team Protocols (チームプロトコル)
 
 `s01 > s02 > s03 > s04 > s05 > s06 | s07 > s08 > s09 > [ s10 ] s11 > s12`
 
-> *"チームメイト間には統一の通信ルールが必要"* -- 1つの request-response パターンが全交渉を駆動。
+> *"チームメイト間には統一の通信ルールが必要"* -- 1つの request-response パターンが全協調を駆動。
 >
-> **Harness 層**: プロトコル -- モデル間の構造化されたハンドシェイク。
+> **Harness層**: プロトコル -- モデル間の構造化されたハンドシェイク。
 
 ## 問題
 
-s09ではチームメイトが作業し通信するが、構造化された協調がない:
+s09 ではチームメイトは作業と通信ができるが、構造化された協調がない:
 
-**シャットダウン**: スレッドを強制終了するとファイルが中途半端に書かれ、config.jsonが不正な状態になる。ハンドシェイクが必要 -- リーダーが要求し、チームメイトが承認(完了して退出)か拒否(作業継続)する。
+**シャットダウン**: スレッドを殺すとファイルが中途伴に書かれ、config.json が古くなる。ハンドシェイクが必要 -- 領導が要求し、チームメイトが承認（完了して退出）か拒否（作業継続）する。
 
-**プラン承認**: リーダーが「認証モジュールをリファクタリングして」と言うと、チームメイトは即座に開始する。リスクの高い変更では、実行前にリーダーが計画をレビューすべきだ。
+**プラン承認**: 領導が「認証モジュールをリファクタリングして」と言うと、チームメイトは即座に開始。高リスク変更はまず審查受けるべき。
 
-両方とも同じ構造: 一方がユニークIDを持つリクエストを送り、他方がそのIDで応答する。
+两者结构一样: 一方がユニーク ID のリクエストを送り、他方が同じ ID で応答。
 
 ## 解決策
 
@@ -40,9 +40,9 @@ Trackers:
   plan_requests     = {req_id: {from, plan, status}}
 ```
 
-## 仕組み
+## 動作原理
 
-1. リーダーがrequest_idを生成し、インボックス経由でシャットダウンを開始する。
+1. 領導が request_id を生成、インボックス経由でシャットダウン要求を開始。
 
 ```python
 shutdown_requests = {}
@@ -55,7 +55,26 @@ def handle_shutdown_request(teammate: str) -> str:
     return f"Shutdown request {req_id} sent (status: pending)"
 ```
 
-2. チームメイトがリクエストを受信し、承認または拒否で応答する。
+<details>
+<summary>🤖 コード解説：shutdown_request シャットダウン要求</summary>
+
+```
+handle_shutdown_request("alice"):
+    -- req_id = uuid 前8桁を生成
+    -- shutdown_requests[req_id] = {target:"alice", status:"pending"}
+    -- BUS.send("lead", "alice",
+         "Please shut down gracefully.",
+         "shutdown_request",
+         {request_id: "abc123"})
+    -- "Shutdown request abc123 sent" を返す
+
+    -- alice のインボックスが shutdown_request メッセージを受信
+    -- alice は approve または reject で応答する必要
+```
+
+</details>
+
+2. チームメイトがリクエストを受信、approve/reject で応答。
 
 ```python
 if tool_name == "shutdown_response":
@@ -67,7 +86,27 @@ if tool_name == "shutdown_response":
              {"request_id": req_id, "approve": approve})
 ```
 
-3. プラン承認も同一パターン。チームメイトがプランを提出(request_idを生成)、リーダーがレビュー(同じrequest_idを参照)。
+<details>
+<summary>🤖 コード解説：shutdown_response シャットダウン応答</summary>
+
+```
+if tool_name == "shutdown_response":
+    req_id = args["request_id"]          # "abc123"
+    approve = args["approve"]             # True または False
+    shutdown_requests[req_id]["status"] =
+        "approved" if approve else "rejected"
+
+    BUS.send(チームメイト, "lead", args.get("reason", ""),  # オプションの拒否理由
+        "shutdown_response",
+        {request_id: "abc123", approve: True/False})
+
+    -- approve=True: チームメイトが後片づけして退出
+    -- approve=False: チームメイトが作業を継続
+```
+
+</details>
+
+3. プラン承認は同一パターンを使用。チームメイトがプランを提出（request_id 生成）、領導がレビュー（同一 request_id を参照）。
 
 ```python
 plan_requests = {}
@@ -80,27 +119,96 @@ def handle_plan_review(request_id, approve, feedback=""):
              {"request_id": request_id, "approve": approve})
 ```
 
-1つのFSM、2つの応用。同じ`pending -> approved | rejected`状態機械が、あらゆるリクエスト-レスポンスプロトコルに適用できる。
+<details>
+<summary>🤖 コード解説：プラン承認 (同型 FSM)</summary>
 
-## s09からの変更点
+```
+handle_plan_review(req_id, approve=True):
+    -- plan_requests からリクエストを取出
+    -- ステータスを更新: "approved" または "rejected"
+    -- BUS.send で plan_approval_response をチームメイトに送信
 
-| Component      | Before (s09)     | After (s10)                  |
-|----------------|------------------|------------------------------|
-| Tools          | 9                | 12 (+shutdown_req/resp +plan)|
-| Shutdown       | Natural exit only| Request-response handshake   |
-| Plan gating    | None             | Submit/review with approval  |
-| Correlation    | None             | request_id per request       |
-| FSM            | None             | pending -> approved/rejected |
+plan_requests = {}
+    -- shutdown_requests と完全に同一構造
+    -- {req_id: {from, plan, status}}
+
+すべてのリクエスト-応答プロトコルが同じ状態機械を共有:
+  pending --approve--> approved
+  pending --reject---> rejected
+```
+
+プラン承認はシャットダウンと完全に同じ FSM を使用:
+- `pending` -> `approved`（チームメイトはプランを実行継続）
+- `pending` -> `rejected`（チームメイトは修正して再提出）
+
+同じ `pending -> approved | rejected` 状態機械がすべてのリクエスト-応答プロトコルを駆動。
+
+</details>
+
+1つの FSM、2つの応用。同じ `pending -> approved | rejected` 状態機械を任意のリクエスト-応答プロトコルに適用可能。
+
+## 変更内容
+
+| コンポーネント          | 以前 (s09)       | 以後 (s10)                    |
+|---------------|------------------|-------------------------------|
+| ツール          | 9                | 12 (+shutdown_req/resp +plan)  |
+| シャットダウン      | 自然退出          | リクエスト-応答ハンドシェイク                  |
+| プラン承認      | なし               | 提出+審查 + approve            |
+| 関連付け      | なし               | 各リクエストが request_id を持つ          |
+| FSM           | なし               | pending → approved/rejected   |
 
 ## 試してみる
 
 ```sh
-cd learn-claude-code
+cd /home/timywel/AI_Product/agent_learning
 python agents/s10_team_protocols.py
 ```
+
+試してみるプロンプト（英文プロンプトはLLMにより效果好し、中文でも可）:
 
 1. `Spawn alice as a coder. Then request her shutdown.`
 2. `List teammates to see alice's status after shutdown approval`
 3. `Spawn bob with a risky refactoring task. Review and reject his plan.`
 4. `Spawn charlie, have him submit a plan, then approve it.`
-5. `/team`と入力してステータスを監視する
+5. `/team` と入力してステータスを監視
+
+<details>
+<summary>📊 詳細なやり取りフロー：リクエスト-応答プロトコルループ</summary>
+
+### シャットダウンプロトコル
+
+```
+領導 ──→ LLM ──→ shutdown_request(teammate="alice")
+              ↓
+          req_id="abc" を生成
+          shutdown_requests["abc"] = {target:"alice", status:"pending"}
+          BUS.send("lead", "alice", ..., "shutdown_request", {req_id:"abc"})
+              ↓
+      alice:
+          read_inbox("alice") --> shutdown_request {req_id:"abc"}
+              ↓
+          LLM --> shutdown_response(req_id="abc", approve=true)
+              ↓
+          BUS.send("alice", "lead", ..., "shutdown_response", {req_id:"abc", approve:true})
+              ↓
+      領導:
+          shutdown_requests["abc"]["status"] = "approved"
+```
+
+### プラン承認プロトコル（同型）
+
+```
+チームメイト ──→ LLM ──→ plan_request(req_id="xyz", plan="認証モジュールをリファクタリング")
+              ↓
+          plan_requests["xyz"] = {from:"alice", plan:"...", status:"pending"}
+              ↓
+      領導:
+          read_inbox("lead") --> plan_request {req_id:"xyz", plan:"..."}
+              ↓
+          LLM --> plan_response(req_id="xyz", approve=false)
+              ↓
+          BUS.send("lead", "alice", "拒否理由",
+                   "plan_approval_response", {req_id:"xyz", approve:false})
+```
+
+</details>
